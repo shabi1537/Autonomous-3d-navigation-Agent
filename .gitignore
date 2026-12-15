@@ -14,10 +14,6 @@ __pycache__/
 .env.*
 !.env.example
 
-# Files not ready for upload
-geometry.py
-tools.py
-
 # Never upload nested project folder
 /Vavetek_Assignment/
 
