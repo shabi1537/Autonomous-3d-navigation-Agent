@@ -1,0 +1,5 @@
+# Minimal dependencies for this project (install when we reach the steps that need them).
+# - requests: HTTP calls to Ollama / OpenAI-compatible LLM endpoints (used in llm.py)
+# - jsonschema: validate result.json against schema/result.schema.json (used when writing results)
+requests>=2.31.0
+jsonschema>=4.21.0

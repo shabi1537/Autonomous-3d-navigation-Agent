@@ -1,0 +1,17 @@
+{
+  "schema_version": "1.0",
+  "scene_id": "A",
+  "request": "Find three routes and recommend the shortest.",
+  "status": "error",
+  "preference": "shortest",
+  "constraints_applied": null,
+  "routes": [],
+  "recommended_route_id": null,
+  "attempts": 0,
+  "max_attempts": 12,
+  "error": {
+    "code": "OTHER",
+    "message": "CLI scaffolding is working, but the navigation agent is not implemented yet. This placeholder result confirms argument parsing, scene loading, and result writing."
+  },
+  "explanation": "CLI scaffolding is working, but the navigation agent is not implemented yet. This placeholder result confirms argument parsing, scene loading, and result writing."
+}
