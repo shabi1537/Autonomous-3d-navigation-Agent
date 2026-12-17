@@ -1,20 +1,7 @@
-"""
-Session state persistence and deterministic request parsing for the navigation agent.
+"""Persist navigation state and parse supported request updates.
 
-Responsibilities:
-- Load/save session JSON (preserves constraints across CLI calls via --session).
-- Deterministic parsing of explicit request phrases (hybrid approach):
-  - "limit altitude to X m", "max altitude X m"
-  - "max distance to X m", "limit distance to X m"
-  - "clearance to X m", "minimum clearance X m"
-  - "greatest clearance" / "highest clearance" => preference clearance
-  - "shortest" => preference shortest
-  - "use case B obstacles..." / "case b obstacles..." => load obstacles (and sometimes
-    altitude change) from datasets/case_b.json relative to the scene file's directory.
-- Only apply changes explicitly requested; everything else remains unchanged.
-
-This module does NOT call the LLM. It provides deterministic updates to merge into
-the current effective constraints/state.
+Explicit altitude, distance, clearance, preference, and Case B/C obstacle
+requests update only the corresponding fields. Other session values remain.
 """
 
 from __future__ import annotations
@@ -25,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 
-# Session file stores the effective constraints/state.
+# These fields make up the persisted navigation state.
 SESSION_KEYS = (
     "scene_id",
     "bounds",
@@ -40,10 +27,9 @@ SESSION_KEYS = (
 
 
 def load_session(path: str | Path) -> dict[str, Any] | None:
-    """Load a session JSON file.
+    """Load session state, or return None if the file does not exist.
 
-    Returns None if the file does not exist.
-    Raises ValueError if the file exists but is invalid JSON/structure.
+    Raise ValueError for invalid JSON or session structure.
     """
     p = Path(path)
     if not p.exists():
@@ -62,14 +48,14 @@ def load_session(path: str | Path) -> dict[str, Any] | None:
 
 
 def save_session(path: str | Path, state: dict[str, Any]) -> None:
-    """Save session JSON to disk (creates parent folders if needed)."""
+    """Save session JSON, creating parent directories as needed."""
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(state, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
 def build_initial_session_from_scene(scene: dict[str, Any]) -> dict[str, Any]:
-    """Create initial session state from a loaded scene dict."""
+    """Copy scene constraints and preference into the initial session state."""
     return {
         "scene_id": scene.get("id"),
         "bounds": scene["bounds"],
@@ -86,7 +72,7 @@ def build_initial_session_from_scene(scene: dict[str, Any]) -> dict[str, Any]:
 def _resolve_case_file_path(scene_path: str | Path, case_token: str) -> Path:
     """Resolve a case file like 'case_b.json' relative to the scene file directory."""
     scene_dir = Path(scene_path).resolve().parent
-    # Normalize token: allow "case_b", "case B", "case_b.json", "b" (loose).
+    # Accept common spellings of the case name.
     token = case_token.strip().lower()
     token = token.replace(" ", "_")
     if not token.startswith("case_") and token in ("a", "b", "c"):
@@ -97,46 +83,36 @@ def _resolve_case_file_path(scene_path: str | Path, case_token: str) -> Path:
 
 
 def parse_request_updates(request: str, scene_path: str | Path) -> dict[str, Any]:
-    """Parse explicit constraint/preference updates from a natural-language request.
+    """Return only the constraint and preference changes named in the request.
 
-    Returns a dict of updates to apply (only keys present are changes):
-    - "max_altitude": float
-    - "max_distance": float
-    - "clearance": float
-    - "preference": "shortest" | "clearance"
-    - "obstacles": list (loaded from a case file)
-    - "applied_case_file": str (for logging/debug)
+    Case obstacle references are resolved relative to the scene file. The
+    optional applied_case_file entry records the source for diagnostics.
     """
     updates: dict[str, Any] = {}
     text = request.strip().lower()
 
-    # --- Altitude ---
-    # e.g. "limit altitude to 4 m", "limit altitude to 4m", "max altitude 4"
+    # Accept phrases such as "limit altitude to 4 m" and "max altitude 4".
     m = re.search(r"(?:limit|set|max(?:imum)?)\s+altitude\s+(?:to\s+)?([0-9]+(?:\.[0-9]+)?)\s*m?", text)
     if m:
         updates["max_altitude"] = float(m.group(1))
 
-    # --- Max distance ---
     m = re.search(r"(?:limit|set|max(?:imum)?)\s+(?:travel\s+)?distance\s+(?:to\s+)?([0-9]+(?:\.[0-9]+)?)\s*m?", text)
     if m:
         updates["max_distance"] = float(m.group(1))
 
-    # --- Clearance ---
     m = re.search(r"(?:set|use)\s+(?:minimum\s+)?clearance\s+(?:to\s+)?([0-9]+(?:\.[0-9]+)?)\s*m?", text)
     if m:
         updates["clearance"] = float(m.group(1))
 
-    # --- Preference ---
     if "greatest clearance" in text or "highest clearance" in text or "prefer clearance" in text:
         updates["preference"] = "clearance"
     elif "shortest" in text:
         updates["preference"] = "shortest"
-    # Special case from assignment: "find the route with the greatest clearance ..."
+    # Include the clearance phrasing used by the assignment follow-up.
     if "greatest clearance among" in text or "route with the greatest clearance" in text:
         updates["preference"] = "clearance"
 
-    # --- Case B/obstacles changes ---
-    # "Use case B obstacles..." or "case b obstacles..." or "use obstacles from case_b.json"
+    # Load Case B obstacles when the request names that case.
     if "case b" in text or "case_b" in text or "obstacles from case b" in text or "obstacles from case_b" in text:
         case_path = _resolve_case_file_path(scene_path, "case_b")
         if not case_path.exists():
@@ -144,10 +120,9 @@ def parse_request_updates(request: str, scene_path: str | Path) -> dict[str, Any
         case_data = json.loads(case_path.read_text(encoding="utf-8"))
         updates["obstacles"] = case_data.get("obstacles", [])
         updates["applied_case_file"] = str(case_path)
-        # If the request also says "limit altitude to 4 m" in the same sentence, we already
-        # parsed it above; otherwise, do not change altitude here.
+        # Altitude changes only when explicitly requested.
 
-    # "Use case C obstacles..." (generalized, if mentioned)
+    # Apply the same obstacle lookup for Case C.
     if "case c" in text or "case_c" in text:
         case_path = _resolve_case_file_path(scene_path, "case_c")
         if not case_path.exists():
@@ -160,10 +135,10 @@ def parse_request_updates(request: str, scene_path: str | Path) -> dict[str, Any
 
 
 def apply_updates(base_state: dict[str, Any], updates: dict[str, Any]) -> dict[str, Any]:
-    """Apply parsed updates to a base session state. Returns a NEW dict (does not mutate base)."""
+    """Return updated session state without mutating the input dictionary."""
     new_state = dict(base_state)
     for key, value in updates.items():
         if key == "applied_case_file":
-            continue  # debug/log only
+            continue  # Diagnostic metadata is not part of the session state.
         new_state[key] = value
     return new_state
